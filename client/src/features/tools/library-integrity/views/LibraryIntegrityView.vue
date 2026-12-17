@@ -16,6 +16,7 @@ import {
   startLibraryIntegrityScan,
 } from '@/features/tools/api/library-integrity'
 import { fetchVerificationQueue, fetchProviderHealth, fetchVerificationSchedule, fetchVerificationHistory, testVerificationProvider } from '@/features/tools/api/ai-tools'
+import { buildDiagnosticReport } from '../diagnostic-report'
 import RequestAutomationPanel from '@/features/book-requests/components/RequestAutomationPanel.vue'
 import MetadataHealthPanel from '../components/MetadataHealthPanel.vue'
 import MissingResourcesView from '@/features/tools/missing-resources/views/MissingResourcesView.vue'
@@ -29,14 +30,18 @@ const activeTool = ref<'metadata' | 'missing' | 'health' | null>(null)
 const healthLoading = ref(false)
 const diagnosticRunning = ref<'identity' | 'transcription' | null>(null)
 const diagnosticResults = ref<Record<string, string>>({})
+const diagnosticDetails = ref<Record<string, { status: string; durationMs: number; checkedAt: string }>>({})
 async function runProviderDiagnostic(provider: 'identity' | 'transcription') {
   if (diagnosticRunning.value) return
   diagnosticRunning.value = provider
   diagnosticResults.value[provider] = ''
+  delete diagnosticDetails.value[provider]
   try {
     const result = await testVerificationProvider(provider)
+    diagnosticDetails.value[provider] = { status: result.status, durationMs: result.durationMs, checkedAt: new Date().toISOString() }
     diagnosticResults.value[provider] = result.status.replaceAll('_', ' ') + ' (' + (result.durationMs / 1000).toFixed(1) + ' s)'
   } catch {
+    diagnosticDetails.value[provider] = { status: 'request_failed', durationMs: 0, checkedAt: new Date().toISOString() }
     diagnosticResults.value[provider] = 'Diagnostic request failed'
   } finally {
     diagnosticRunning.value = null
@@ -58,10 +63,32 @@ async function refreshHealth(): Promise<void> {
     healthProviders.value = providers.status === 'fulfilled' ? providers.value : null
     healthSchedule.value = schedule.status === 'fulfilled' ? schedule.value : null
     healthHistory.value = history.status === 'fulfilled' ? history.value : null
-    healthCheckedAt.value = new Date().toLocaleString()
+    healthCheckedAt.value = new Date().toISOString()
   } finally {
     healthLoading.value = false
   }
+}
+function downloadDiagnostics(): void {
+  const queue = healthQueue.value
+  const providers = healthProviders.value
+  const schedule = healthSchedule.value
+  const report = buildDiagnosticReport({
+    checkedAt: healthCheckedAt.value,
+    queue,
+    providers,
+    schedule,
+    history: healthHistory.value,
+    diagnostics: diagnosticDetails.value,
+    scan: scanError.value ? null : scanStatus.value,
+  })
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'tomeward-diagnostics-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 function openHealth(): void {
   activeTool.value = 'health'
@@ -359,9 +386,13 @@ function openBookMerge(): void {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-lg font-semibold">System Health</h2>
-            <p class="text-sm text-muted-foreground">Read-only status snapshot. Last checked: {{ healthCheckedAt ?? 'Not yet checked' }}</p>
+            <p class="text-sm text-muted-foreground">Read-only status snapshot. Last checked: {{ healthCheckedAt ? new Date(healthCheckedAt).toLocaleString() : 'Not yet checked' }}</p>
           </div>
-          <Button variant="outline" :disabled="healthLoading" @click="refreshHealth">{{ healthLoading ? 'Checking…' : 'Refresh' }}</Button>
+          <div class="flex flex-wrap gap-2">
+            <Button variant="outline" :disabled="healthLoading" @click="refreshHealth">{{ healthLoading ? 'Checking…' : 'Refresh' }}</Button>
+            <Button variant="outline" :disabled="healthLoading || !healthCheckedAt || diagnosticRunning !== null" @click="downloadDiagnostics">Download diagnostic report</Button>
+          </div>
+          <p class="w-full text-xs text-muted-foreground">Exports the current operational snapshot as JSON. Excludes raw logs, provider addresses, credentials and book evidence.</p>
         </div>
         <div class="grid gap-4 md:grid-cols-2">
           <article class="rounded-xl border border-border bg-card p-4 space-y-2">
