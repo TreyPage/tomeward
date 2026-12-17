@@ -213,31 +213,45 @@ export class ReadingSessionRepository {
         const [existing] = await tx
           .select({
             id: readingSessions.id,
+            bookFileId: readingSessions.bookFileId,
+            source: readingSessions.source,
+            startedAt: readingSessions.startedAt,
+            endedAt: readingSessions.endedAt,
             durationSeconds: readingSessions.durationSeconds,
             progressDelta: readingSessions.progressDelta,
           })
           .from(readingSessions)
           .where(and(eq(readingSessions.userId, userId), eq(readingSessions.sessionId, sessionId)))
-          .limit(1);
+          .limit(1)
+          .for('update');
 
-        if (!existing || durationSeconds <= existing.durationSeconds) {
+        if (!existing || existing.bookFileId !== bookFileId || existing.source !== source ||
+            existing.startedAt.getTime() !== startedAt.getTime() || endedAt < existing.endedAt || durationSeconds <= existing.durationSeconds) {
           result = { kind: 'skipped', reason: 'duplicate_session_id' };
         } else {
           const addedSeconds = durationSeconds - existing.durationSeconds;
-          const addedProgress = progressDelta === null ? null : progressDelta - (existing.progressDelta ?? 0);
 
           await tx.update(readingSessions).set({ endedAt, durationSeconds, progressDelta, endProgress }).where(eq(readingSessions.id, existing.id));
 
-          // Daily stats accumulate, so only add the portion beyond the checkpoint.
-          await this.upsertDailyStats(tx, {
-            userId,
-            libraryId,
-            startedAt,
-            endedAt,
-            durationSeconds: addedSeconds,
-            progressDelta: addedProgress,
-            timeZone,
-          });
+          // Replace the old per-day contribution with the new cumulative contribution.
+          // A checkpoint is still one session, even if it crosses midnight.
+          const previous = splitReadingSessionByDay(existing, timeZone);
+          const current = splitReadingSessionByDay({ startedAt, endedAt, durationSeconds, progressDelta }, timeZone);
+          const deltas = new Map<string, ReadingDailyStatsSegment>();
+          for (const segment of previous) {
+            deltas.set(segment.day, { day: segment.day, readingSeconds: -segment.readingSeconds, progressDelta: -segment.progressDelta, sessionsCount: -segment.sessionsCount });
+          }
+          for (const segment of current) {
+            const delta = deltas.get(segment.day);
+            deltas.set(segment.day, {
+              day: segment.day,
+              readingSeconds: segment.readingSeconds + (delta?.readingSeconds ?? 0),
+              progressDelta: segment.progressDelta + (delta?.progressDelta ?? 0),
+              sessionsCount: segment.sessionsCount + (delta?.sessionsCount ?? 0),
+            });
+          }
+          await this.lockDailyStats(tx, userId, libraryId);
+          await this.insertDailyStatsSegments(tx, userId, libraryId, [...deltas.values()], 'increment');
 
           result = { kind: 'superseded', addedSeconds };
         }
