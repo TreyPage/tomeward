@@ -8,7 +8,7 @@ function makeDbHarness(options?: {
   insertedIds?: Array<{ id: number }>;
   /// The row a conflicting sessionId already occupies. `saveSession` reads it to decide whether the
   /// incoming write supersedes a checkpoint or is a sync-queue retry of one already stored.
-  existingSession?: { id: number; durationSeconds: number; progressDelta: number | null } | null;
+  existingSession?: { id: number; durationSeconds: number; progressDelta: number | null; startedAt?: Date; endedAt?: Date; bookFileId?: number } | null;
 }) {
   const fileRow = options?.fileRow === undefined ? { bookId: 7, libraryId: 11 } : options.fileRow;
   const insertedIds = options?.insertedIds ?? [{ id: 1 }];
@@ -27,7 +27,11 @@ function makeDbHarness(options?: {
   const dailyConflictUpdate = vi.fn().mockResolvedValue(undefined);
   const dailyValues = vi.fn().mockReturnValue({ onConflictDoUpdate: dailyConflictUpdate });
 
-  const existingLimit = vi.fn().mockResolvedValue(existingSession == null ? [] : [existingSession]);
+  const existingFor = vi.fn().mockResolvedValue(existingSession == null ? [] : [{
+    bookFileId: 8, source: 'web', startedAt: new Date('2026-04-15T10:00:00Z'),
+    endedAt: new Date('2026-04-15T10:00:17Z'), ...existingSession,
+  }]);
+  const existingLimit = vi.fn().mockReturnValue({ for: existingFor });
   const existingWhere = vi.fn().mockReturnValue({ limit: existingLimit });
   const existingFrom = vi.fn().mockReturnValue({ where: existingWhere });
   const txSelect = vi.fn().mockReturnValue({ from: existingFrom });
@@ -152,6 +156,28 @@ describe('ReadingSessionRepository', () => {
     const segments = dailyValues.mock.calls[0][0] as Array<{ readingSeconds: number }>;
     const added = segments.reduce((sum, segment) => sum + segment.readingSeconds, 0);
     expect(added).toBe(39);
+    expect(segments).toEqual([expect.objectContaining({ sessionsCount: 0 })]);
+  });
+
+  it('replaces daily contributions across midnight without counting the checkpoint twice', async () => {
+    const startedAt = new Date('2026-04-15T23:59:00Z');
+    const { repo, dailyValues } = makeDbHarness({
+      insertedIds: [],
+      existingSession: { id: 77, durationSeconds: 30, progressDelta: 1, startedAt, endedAt: new Date('2026-04-15T23:59:30Z') },
+    });
+    await expect(repo.saveSession(5, 8, 'midnight', startedAt, new Date('2026-04-16T00:01:00Z'), 120, 4, 12)).resolves.toEqual({ kind: 'superseded', addedSeconds: 90 });
+    expect(dailyValues).toHaveBeenCalledWith([
+      expect.objectContaining({ day: '2026-04-15', readingSeconds: 30, sessionsCount: 0 }),
+      expect.objectContaining({ day: '2026-04-16', readingSeconds: 60, sessionsCount: 1 }),
+    ]);
+  });
+
+  it('rejects a checkpoint belonging to another file', async () => {
+    const { repo, updateSet } = makeDbHarness({
+      insertedIds: [], existingSession: { id: 77, durationSeconds: 17, progressDelta: 1, bookFileId: 99 },
+    });
+    await expect(repo.saveSession(5, 8, 'collision', new Date('2026-04-15T10:00:00Z'), new Date('2026-04-15T10:01:00Z'), 60, 4, 12)).resolves.toEqual({ kind: 'skipped', reason: 'duplicate_session_id' });
+    expect(updateSet).not.toHaveBeenCalled();
   });
 
   it('does not let a stale retry shrink a session', async () => {
