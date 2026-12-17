@@ -227,7 +227,9 @@ describe('ReadingSessionRepository measured-session reconciliation', () => {
     from: vi.fn().mockReturnValue({ innerJoin: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(rows) }) }),
   });
   const existingLookup = (rows: { id: number; durationSeconds: number; progressDelta: number | null }[]) => ({
-    from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(rows) }) }),
+    from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockReturnValue({
+      for: vi.fn().mockResolvedValue(rows.map(row => ({ ...measured, bookFileId: 53, source: 'kobo', ...row }))),
+    }) }) }),
   });
 
   const measured = {
