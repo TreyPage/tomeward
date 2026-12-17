@@ -15,7 +15,9 @@ import { UserStatisticsService } from './user-statistics.service';
  * aggregation only ever revisits the last couple of days, so their history would stay wrong
  * forever. This repairs it once, for everyone, from the sessions themselves.
  */
-const BACKFILL_SETTING_KEY = 'reading_stats_timezone_backfill_v1';
+// Version 2 also repairs inflated checkpoint counts and cross-midnight allocation.
+// Keep the old completion marker intact; installations that ran v1 must rebuild again.
+const BACKFILL_SETTING_KEY = 'reading_stats_checkpoint_backfill_v2';
 const EVENT = 'user_statistics.timezone_backfill';
 
 @Injectable()
@@ -47,7 +49,7 @@ export class UserReadingStatsTimeZoneBackfillService implements OnApplicationBoo
       return { skipped: false, users: 0, failed: 0 };
     }
 
-    this.logger.log(`[${EVENT}] [start] users=${userIds.length} - rebuilding daily reading stats in each reader's own timezone`);
+    this.logger.log(`[${EVENT}] [start] users=${userIds.length} - repairing historical checkpoint accounting and timezone allocation`);
 
     let failed = 0;
     for (const userId of userIds) {

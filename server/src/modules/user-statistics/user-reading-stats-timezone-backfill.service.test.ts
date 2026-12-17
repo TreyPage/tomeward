@@ -63,7 +63,18 @@ describe('UserReadingStatsTimeZoneBackfillService', () => {
 
     await service.run();
 
-    expect(appSettings.setValue).toHaveBeenCalledWith('reading_stats_timezone_backfill_v1', expect.any(String));
+    expect(appSettings.setValue).toHaveBeenCalledWith('reading_stats_checkpoint_backfill_v2', expect.any(String));
+  });
+
+  it('repairs history even when the previous timezone backfill completed', async () => {
+    appSettings.getValue.mockImplementation(async (key: string) =>
+      key === 'reading_stats_timezone_backfill_v1' ? '2026-08-25T00:00:00.000Z' : null,
+    );
+    userStatistics.listUserIdsWithReadingHistory.mockResolvedValue([5]);
+
+    await expect(service.run()).resolves.toEqual({ skipped: false, users: 1, failed: 0 });
+    expect(userStatistics.rebuildDailyStatsForUser).toHaveBeenCalledWith(5, 'UTC');
+    expect(appSettings.setValue).toHaveBeenCalledWith('reading_stats_checkpoint_backfill_v2', expect.any(String));
   });
 
   it('does nothing on a later start, without listing readers at all', async () => {
