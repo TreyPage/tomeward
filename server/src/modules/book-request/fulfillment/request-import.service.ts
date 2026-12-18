@@ -24,6 +24,7 @@ import {
 } from '../../../common/archive/release-archive';
 import {
   interpretRelease,
+  matchesReleaseMediaKind,
   selectReleaseUnit,
   unitRelativePath,
   type ReleaseFileInput,
@@ -145,6 +146,9 @@ export class RequestImportService implements OnApplicationBootstrap {
 
     const choice = found.releaseUnits[unitIndex];
     if (!choice) throw new BadRequestException('That is not one of the books this release contains');
+    if (!matchesReleaseMediaKind(choice.mediaKind, joined.request.mediaKind)) {
+      throw new BadRequestException('The chosen book does not match the requested media kind');
+    }
 
     // Claimed rather than merely checked. Extracting a release takes long enough for a second
     // click to arrive inside it, and two passes over one attempt place the book twice under two
@@ -209,10 +213,14 @@ export class RequestImportService implements OnApplicationBootstrap {
       return;
     }
 
+    if (plan.units.length && !plan.units.some((unit) => matchesReleaseMediaKind(unit.mediaKind, request.mediaKind))) {
+      throw new Error(`The download contains no ${request.mediaKind} content matching the requested media kind`);
+    }
+
     const selection = selectReleaseUnit(plan, { mediaKind: request.mediaKind, primaryPath: chosenPrimaryPath ?? null });
 
     if (selection.kind === 'none') {
-      throw new Error(chosenPrimaryPath ? 'The chosen book is no longer in this download' : 'The download contains no supported book file');
+      throw new Error(chosenPrimaryPath ? 'The chosen book is no longer in this download or does not match the requested media kind' : 'The download contains no supported book file');
     }
     if (selection.kind === 'ambiguous') {
       await this.holdForChoice(download, request, selection.units);

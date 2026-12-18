@@ -139,6 +139,38 @@ function makeService(
 }
 
 describe('RequestFulfillmentService.grab', () => {
+  it.each([
+    ['audiobook', 'Dune.epub'],
+    ['ebook', 'Dune.m4b'],
+  ] as const)('refuses a known %s mismatch before adding a transfer', async (mediaKind, fileName) => {
+    const { service, adapter, requests } = makeService({
+      requests: { findById: vi.fn().mockResolvedValue(joined({ mediaKind })) },
+    });
+
+    await expect(service.grab(7, { torrentFileBase64: torrentBytes(fileName).toString('base64') }, user())).rejects.toThrow(/requested media kind/);
+    expect(adapter.add).not.toHaveBeenCalled();
+    expect(requests.updateIf).toHaveBeenCalledWith(7, ['grabbed'], { status: 'approved' });
+  });
+
+  it('allows an audio request with unavailable magnet metadata to reach the importer', async () => {
+    const { service, adapter } = makeService({
+      requests: { findById: vi.fn().mockResolvedValue(joined({ mediaKind: 'audiobook' })) },
+    });
+
+    await service.grab(7, { magnet: MAGNET }, user());
+    expect(adapter.add).toHaveBeenCalled();
+  });
+
+  it('allows a mixed release that includes the requested media kind', async () => {
+    const { service, adapter } = makeService({
+      requests: { findById: vi.fn().mockResolvedValue(joined({ mediaKind: 'audiobook' })) },
+    });
+    const torrentFileBase64 = multiFileTorrent(['Dune.epub', 'Dune.m4b']).toString('base64');
+
+    await service.grab(7, { torrentFileBase64 }, user());
+    expect(adapter.add).toHaveBeenCalled();
+  });
+
   it('records the attempt before calling the client, so an add never outlives its row', async () => {
     const { service, downloads, adapter } = makeService();
 
@@ -709,6 +741,24 @@ describe('RequestFulfillmentService.grab from a picked release', () => {
 
     await service.grab(7, { indexerId: 9, releaseGuid: 'r-1' }, user());
     expect(direct.add).toHaveBeenCalledWith(expect.objectContaining({ downloadId: 11, fileName: 'download.epub' }));
+  });
+
+  it('records an indexed wrong-format refusal so another release can be tried without downloading it', async () => {
+    const directRelease = { ...RELEASE, downloadUrl: 'https://example.com/dune.epub', format: 'epub' };
+    const { service, downloads, direct } = makeService({
+      requests: { findById: vi.fn().mockResolvedValue(joined({ mediaKind: 'audiobook' })) },
+      indexers: { resolveConfig: vi.fn().mockResolvedValue({ id: 9, name: 'Somewhere', adapterType: 'torznab', seedRatioGoal: null }) },
+      releases: { find: vi.fn().mockReturnValue(directRelease) },
+      indexerAdapter: {
+        resolveFile: vi.fn().mockResolvedValue({ url: directRelease.downloadUrl, fileName: 'dune.epub', sizeBytes: 1234, format: 'epub' }),
+      },
+    });
+
+    await expect(service.grab(7, { indexerId: 9, releaseGuid: 'r-1' }, null)).rejects.toThrow(/requested media kind/);
+    expect(direct.add).not.toHaveBeenCalled();
+    expect(downloads.create).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed', automated: true, releaseGuid: 'r-1', clientKey: null,
+    }));
   });
 
   /** Refused at inspection, which is before the fetch, rather than after downloading the whole file. */

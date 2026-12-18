@@ -68,7 +68,7 @@ import {
 import { IndexerConfigService } from '../indexers/indexer-config.service';
 import { IndexerRegistry } from '../indexers/indexer-registry';
 import { IndexerSearchService } from '../indexers/indexer-search.service';
-import { interpretRelease, type ReleaseFileInput, type ReleasePlan } from '../../scanner/lib/release-plan';
+import { interpretRelease, matchesReleaseMediaKind, type ReleaseFileInput, type ReleasePlan } from '../../scanner/lib/release-plan';
 import { resolveFormat } from '../indexers/release-scoring';
 import { BookRequestDownloadRepository } from './book-request-download.repository';
 import { DirectDownloadService, stagedDirectFileName } from './direct-download.service';
@@ -225,7 +225,7 @@ export class RequestFulfillmentService {
     }
 
     try {
-      return await this.startGrab(requestId, dto, user);
+      return await this.startGrab(requestId, dto, user, request.mediaKind);
     } catch (error) {
       // The claim is only good while this attempt is live. Anything that stops it hands the request
       // back in the state it was found in, so the picker still offers another release - but only if
@@ -236,14 +236,19 @@ export class RequestFulfillmentService {
     }
   }
 
-  private async startGrab(requestId: number, dto: GrabBookRequestDto, user: RequestUser | null): Promise<BookRequestItem> {
+  private async startGrab(
+    requestId: number,
+    dto: GrabBookRequestDto,
+    user: RequestUser | null,
+    mediaKind: BookRequestRow['mediaKind'],
+  ): Promise<BookRequestItem> {
     // Asking the source is the part worth recording when it refuses, because a refusal nobody
     // recorded is exactly the one that gets asked about later: "it downloaded from the second
     // source, but was the first one even tried?"
     let grab: ResolvedGrab;
     try {
       grab = await this.withTransientRetry(user === null, requestId, 'source', () => this.resolveGrab(requestId, dto));
-      assertReleaseCanImport(grab.inspection);
+      assertReleaseCanImport(grab.inspection, mediaKind);
     } catch (error) {
       await this.recordRefusedAttempt(requestId, dto, user, error);
       throw error;
@@ -1154,9 +1159,21 @@ function isSupportedBookFile(fileName: string): boolean {
  * a release holding several books is resolved by an approver once it has landed, which is far
  * better than refusing on a guess and downloading it again later.
  */
-function assertReleaseCanImport(inspection: ReleaseFileInspection): void {
-  if (!releaseInspectionBlocksGrab(inspection.status)) return;
-  throw grabError('GRAB_RELEASE_REFUSED', 'The release contains no directly supported book file');
+function assertReleaseCanImport(inspection: ReleaseFileInspection, mediaKind: BookRequestRow['mediaKind']): void {
+  if (releaseInspectionBlocksGrab(inspection.status)) {
+    throw grabError('GRAB_RELEASE_REFUSED', 'The release contains no directly supported book file');
+  }
+
+  // A bounded summary, archive or unavailable manifest cannot rule out the requested medium.
+  if (
+    !inspection.truncated &&
+    inspection.containerCount === 0 &&
+    inspection.unitCount > 0 &&
+    inspection.units.length === inspection.unitCount &&
+    !inspection.units.some((unit) => matchesReleaseMediaKind(unit.mediaKind, mediaKind))
+  ) {
+    throw grabError('GRAB_RELEASE_REFUSED', `The release contains no ${mediaKind} content matching the requested media kind`);
+  }
 }
 
 /**
