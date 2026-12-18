@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { CronExpression } from '@nestjs/schedule';
 import { AuditAction, AuditResource } from '@bookorbit/types';
 import type { BookRequestDownloadStatus, BookRequestStatus } from '@bookorbit/types';
+import type { BookRequestDownloadRow } from '../../../db/schema';
 
 import { SystemCron } from '../../../common/decorators/system-cron.decorator';
 import { sanitizeLogValue } from '../../../common/utils/log-sanitize.utils';
@@ -120,15 +121,25 @@ export class RequestWatchdogService implements OnApplicationBootstrap {
     this.running = true;
     const startedAt = Date.now();
     let status: 'completed' | 'failed' = 'completed';
+    const runPhase = async (phase: string, run: () => Promise<void | boolean>): Promise<void> => {
+      const phaseStartedAt = Date.now();
+      try {
+        if ((await run()) === false) status = 'failed';
+      } catch (error) {
+        status = 'failed';
+        const message = error instanceof Error ? error.message : String(error);
+        const errorClass = error instanceof Error ? error.name : 'UnknownError';
+        this.logger.warn(
+          `[book_request.watchdog] [fail] event=${phase} durationMs=${Date.now() - phaseStartedAt} errorClass=${errorClass} error="${sanitizeLogValue(message)}" - watchdog phase failed`,
+        );
+      }
+    };
+
     try {
-      await this.failStalled();
-      await this.failStuckImports();
-      await this.cancelAbandonedSelfServe();
-      await this.releaseStrandedSearches(new Date(Date.now() - SEARCH_TIMEOUT_MS), 'timeout');
-    } catch (error) {
-      status = 'failed';
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`[book_request.watchdog] [fail] error="${sanitizeLogValue(message)}" - watchdog sweep failed`);
+      await runPhase('stalled_downloads', () => this.failStalled());
+      await runPhase('stuck_imports', () => this.failStuckImports());
+      await runPhase('abandoned_self_serve', () => this.cancelAbandonedSelfServe());
+      await runPhase('stranded_search', () => this.releaseStrandedSearches(new Date(Date.now() - SEARCH_TIMEOUT_MS), 'timeout'));
     } finally {
       this.auditEvents.emit(AUDIT_EVENT, {
         userId: null,
@@ -199,7 +210,29 @@ export class RequestWatchdogService implements OnApplicationBootstrap {
     );
   }
 
-  private async failStalled(): Promise<void> {
+  private async runDownloadRecovery(
+    rows: BookRequestDownloadRow[],
+    phase: 'stalled_downloads' | 'stuck_imports',
+    recover: (row: BookRequestDownloadRow) => Promise<void>,
+  ): Promise<boolean> {
+    let succeeded = true;
+    for (const row of rows) {
+      const startedAt = Date.now();
+      try {
+        await recover(row);
+      } catch (error) {
+        succeeded = false;
+        const message = error instanceof Error ? error.message : String(error);
+        const errorClass = error instanceof Error ? error.name : 'UnknownError';
+        this.logger.warn(
+          `[book_request.watchdog] [fail] requestId=${row.requestId} downloadId=${row.id} event=${phase} durationMs=${Date.now() - startedAt} errorClass=${errorClass} error="${sanitizeLogValue(message)}" - recovery failed, continuing with other downloads`,
+        );
+      }
+    }
+    return succeeded;
+  }
+
+  private async failStalled(): Promise<boolean> {
     let timeoutHours = DEFAULT_STALL_TIMEOUT_HOURS;
     try {
       const settings = await this.automationSettings.get();
@@ -214,10 +247,10 @@ export class RequestWatchdogService implements OnApplicationBootstrap {
 
     const timeoutMs = timeoutHours * 60 * 60 * 1000;
     const rows = await this.downloads.findByStatusOlderThan(STALLABLE, new Date(Date.now() - timeoutMs), 'progress');
-    for (const row of rows) {
+    return this.runDownloadRecovery(rows, 'stalled_downloads', async (row) => {
       const reason = `The download made no progress for ${timeoutHours} hours`;
       const failed = await this.fulfillment.failDownload(row, reason);
-      if (!failed) continue;
+      if (!failed) return;
       this.auditEvents.emit(AUDIT_EVENT, {
         userId: null,
         actorUsername: 'system',
@@ -227,7 +260,7 @@ export class RequestWatchdogService implements OnApplicationBootstrap {
         description: `Download stalled after ${timeoutHours} hours without progress; automatic recovery was started`,
         meta: { requestId: row.requestId, downloadId: row.id, timeoutHours },
       });
-    }
+    });
   }
 
   /**
@@ -282,13 +315,14 @@ export class RequestWatchdogService implements OnApplicationBootstrap {
    * which touches `updatedAt` for every member of the import queue once a minute. Without it, an
    * import concurrency of one means queue depth alone ages a healthy row past the hour.
    */
-  private async failStuckImports(): Promise<void> {
+  private async failStuckImports(): Promise<boolean> {
     const rows = await this.downloads.findByStatusOlderThan(IMPORT_STUCK, new Date(Date.now() - IMPORT_TIMEOUT_MS), 'state-change');
-    for (const row of rows) {
-      if (await this.verification.recoverStagedImport(row)) continue;
+    return this.runDownloadRecovery(rows, 'stuck_imports', async (row) => {
+      // A failed recovery is not proof that the import is invalid. Leave it for a later sweep.
+      if (await this.verification.recoverStagedImport(row)) return;
       const reason = 'The import did not finish within an hour';
       const failed = await this.fulfillment.failDownload(row, reason);
-      if (!failed) continue;
+      if (!failed) return;
       this.auditEvents.emit(AUDIT_EVENT, {
         userId: null,
         actorUsername: 'system',
@@ -298,6 +332,6 @@ export class RequestWatchdogService implements OnApplicationBootstrap {
         description: 'Import did not finish within an hour and the download attempt was failed',
         meta: { requestId: row.requestId, downloadId: row.id, timeoutMinutes: 60 },
       });
-    }
+    });
   }
 }

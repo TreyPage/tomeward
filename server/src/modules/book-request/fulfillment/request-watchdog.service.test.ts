@@ -150,6 +150,58 @@ describe('RequestWatchdogService.sweep', () => {
     expect(fulfillment.failDownload).not.toHaveBeenCalled();
   });
 
+  it('keeps recovering unrelated imports when one staged verification throws', async () => {
+    const first = { id: 13, requestId: 7, status: 'importing', bookDockFileId: 100 } as BookRequestDownloadRow;
+    const second = { id: 14, requestId: 8, status: 'importing', bookDockFileId: 101 } as BookRequestDownloadRow;
+    const { service, verification, fulfillment, requests, auditEvents } = makeService(
+      { 'completed,importing': [first, second] },
+      [{ id: 15, userId: 2 }],
+      [{ id: 16 }],
+    );
+    verification.recoverStagedImport.mockRejectedValueOnce(new Error('provider unavailable')).mockResolvedValueOnce(false);
+
+    await expect(service.sweep()).resolves.toBe(true);
+
+    expect(verification.recoverStagedImport).toHaveBeenCalledTimes(2);
+    expect(fulfillment.failDownload).not.toHaveBeenCalledWith(first, expect.anything());
+    expect(fulfillment.failDownload).toHaveBeenCalledWith(second, 'The import did not finish within an hour');
+    expect(requests.cancelAbandoned).toHaveBeenCalled();
+    expect(requests.updateIf).toHaveBeenCalledWith(16, ['searching'], { status: 'approved' });
+    expect(auditEvents.emit).toHaveBeenCalledWith(
+      'audit.log',
+      expect.objectContaining({ meta: expect.objectContaining({ job: 'watchdog', status: 'failed' }) }),
+    );
+  });
+
+  it('continues the stalled-download batch when one attempt cannot be failed', async () => {
+    const first = { id: 11, requestId: 7 } as BookRequestDownloadRow;
+    const second = { id: 12, requestId: 8 } as BookRequestDownloadRow;
+    const { service, fulfillment, requests, auditEvents } = makeService({ 'queued,downloading': [first, second] });
+    fulfillment.failDownload.mockRejectedValueOnce(new Error('write failed')).mockResolvedValueOnce(true);
+
+    await service.sweep();
+
+    expect(fulfillment.failDownload).toHaveBeenCalledTimes(2);
+    expect(fulfillment.failDownload).toHaveBeenCalledWith(second, 'The download made no progress for 12 hours');
+    expect(requests.findStrandedSearching).toHaveBeenCalled();
+    expect(auditEvents.emit).toHaveBeenCalledWith(
+      'audit.log',
+      expect.objectContaining({ meta: expect.objectContaining({ job: 'watchdog', status: 'failed' }) }),
+    );
+  });
+
+  it('runs later phases when the stalled-download query fails', async () => {
+    const row = { id: 13, requestId: 7 } as BookRequestDownloadRow;
+    const { service, downloads, fulfillment, requests } = makeService({ 'completed,importing': [row] });
+    downloads.findByStatusOlderThan.mockRejectedValueOnce(new Error('query failed'));
+
+    await service.sweep();
+
+    expect(fulfillment.failDownload).toHaveBeenCalledWith(row, 'The import did not finish within an hour');
+    expect(requests.findAbandonedSelfServe).toHaveBeenCalled();
+    expect(requests.findStrandedSearching).toHaveBeenCalled();
+  });
+
   it('swallows a sweep failure rather than crashing the scheduler', async () => {
     const { service } = makeService();
     const downloads = { findByStatusOlderThan: vi.fn().mockRejectedValue(new Error('db down')) };
