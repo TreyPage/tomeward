@@ -503,6 +503,52 @@ describe('RequestImportService.importDownload', () => {
     expect(harness.dockRepo.createUnit).toHaveBeenCalledWith(expect.objectContaining({ format: 'm4b' }), []);
   });
 
+  it.each([
+    ['audiobook', 'Dune.epub'],
+    ['ebook', 'Dune.m4b'],
+  ] as const)('fails a %s request when the download contains only %s, without moving the bytes', async (mediaKind, fileName) => {
+    const harness = await makeHarness();
+    harness.requests.findById.mockResolvedValue({ request: request({ mediaKind }) });
+    const source = await makeFile(harness.downloadsPath, fileName);
+
+    await expect(harness.service.importDownload(download(source))).resolves.toBe(false);
+
+    expect(harness.fulfillment.failDownload).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('requested media kind'));
+    expect(harness.dockRepo.createUnit).not.toHaveBeenCalled();
+    expect(harness.dockIngest.ingestFromWatchedFolder).not.toHaveBeenCalled();
+    expect(await readFile(source, 'utf8')).toBe('book');
+  });
+
+  it('rejects an archive containing the wrong media kind after extraction', async () => {
+    const harness = await makeHarness();
+    harness.requests.findById.mockResolvedValue({ request: request({ mediaKind: 'audiobook' }) });
+    const source = join(harness.downloadsPath, 'wrong.zip');
+    await writeFile(source, zipOf([{ name: 'Dune.epub', contents: 'book' }]));
+
+    await expect(harness.service.importDownload(download(source))).resolves.toBe(false);
+
+    expect(harness.fulfillment.failDownload).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('requested media kind'));
+    expect(harness.dockRepo.createUnit).not.toHaveBeenCalled();
+    expect(await stat(source)).toBeDefined();
+  });
+
+  it('rejects a previously held choice of the wrong media kind before claiming it', async () => {
+    const harness = await makeHarness();
+    harness.requests.findById.mockResolvedValue({ request: request({ mediaKind: 'audiobook' }) });
+    harness.downloads.findById.mockResolvedValue(
+      download('/somewhere', {
+        status: 'needs_review',
+        releaseUnits: [
+          { index: 0, mediaKind: 'ebook', title: 'Dune', contentFileCount: 1, totalFileCount: 1, sizeBytes: null, primaryPath: 'Dune.epub' },
+        ],
+      }),
+    );
+
+    await expect(harness.service.importChosenUnit(7, 11, 0)).rejects.toThrow(/requested media kind/);
+    expect(harness.downloads.updateIf).not.toHaveBeenCalled();
+    expect(harness.dockRepo.createUnit).not.toHaveBeenCalled();
+  });
+
   describe('importChosenUnit', () => {
     async function heldHarness() {
       const harness = await makeHarness();

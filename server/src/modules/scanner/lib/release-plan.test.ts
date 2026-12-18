@@ -318,14 +318,31 @@ describe('selectReleaseUnit', () => {
     expect(selectReleaseUnit(plan('Pack/Mort.epub', 'Pack/Small Gods.epub')).kind).toBe('ambiguous');
   });
 
-  /** A choice already made outranks a media kind that disagrees: a human made it looking at both. */
-  it('honours a choice already made over the requested media kind', () => {
+  it('refuses a chosen unit that disagrees with the requested media kind', () => {
     const selection = selectReleaseUnit(plan('Dune/Dune.epub', 'Dune/Dune.m4b'), {
       mediaKind: 'audiobook',
       primaryPath: 'Dune/Dune.epub',
     });
 
-    expect(selection.kind === 'unit' && selection.unit.mediaKind).toBe('ebook');
+    expect(selection.kind).toBe('none');
+  });
+
+  it.each([
+    ['Dune.epub', 'audiobook'],
+    ['Dune.m4b', 'ebook'],
+  ] as const)('does not select a sole %s file for a %s request', (file, mediaKind) => {
+    expect(selectReleaseUnit(plan(file), { mediaKind }).kind).toBe('none');
+  });
+
+  it('offers only the matching units when a mixed release remains ambiguous', () => {
+    const selection = selectReleaseUnit(plan('Mort.epub', 'Small Gods.epub', 'Dune.m4b'), { mediaKind: 'ebook' });
+    expect(selection.kind).toBe('ambiguous');
+    expect(selection.kind === 'ambiguous' && selection.units.map((unit) => unit.mediaKind)).toEqual(['ebook', 'ebook']);
+  });
+
+  it('accepts a readable comic as ebook content', () => {
+    const selection = selectReleaseUnit(plan('Comic.cbz', 'Comic.m4b'), { mediaKind: 'ebook' });
+    expect(selection.kind === 'unit' && selection.unit.mediaKind).toBe('comic');
   });
 
   it('finds nothing when the chosen unit is no longer in the release', () => {

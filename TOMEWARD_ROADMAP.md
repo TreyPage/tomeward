@@ -114,3 +114,8 @@ Request → Search → Acquire → Verify → Process → Import → Fulfilled.
 Inspect main, open PRs and CI; reconcile this document against code; fix failures; implement next incomplete work packages; open independently mergeable PRs; update status and blockers. Do not restart planning.
 
 Current status: #148 merged; bounded staged verification recovery implemented. Watchdog coordination submitted. Next: CI validation, safe metadata mismatch correction and stronger evidence sampling. Existing service foundations do not count as completed roadmap packages until acceptance tests pass.
+
+### Fulfillment regression audit - 2026-12-18
+- PR #181 merged. Historical daily statistics rebuild is versioned; it does not reconstruct missing original session evidence.
+- Found a request fulfillment correctness gap: a sole unit was accepted even when it disagreed with the requested media kind; ambiguous mixed releases could also expose incompatible choices. Fix under review: reject known wrong-kind manifests before grab, enforce the actual media kind after extraction and before staged filing, preserve comics as readable ebook content, and refuse availability without a library book ID. Regression tests added at the selection, grab, import and verification boundaries. CI validation pending.
+- Next: audit persisted import and verification transitions across restart/cancellation and notification failures. Do not mark end-to-end production acceptance complete until exercised against real download clients and a migrated database.
