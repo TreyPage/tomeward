@@ -865,12 +865,17 @@ describe('RequestVerificationService review surface', () => {
    * of their own. The second has to start only once the first has finished.
    */
   it('files the two halves of a pair one after the other rather than side by side', async () => {
-    const { service, finalizeService, requests, downloads } = makeService();
+    const { service, finalizeService, requests, downloads, dockRepo } = makeService();
     const halves = new Map([
       [7, { ...heldRequest, id: 7, companionRequestId: 8, bookDockFileId: 100 }],
       [8, { ...heldRequest, id: 8, mediaKind: 'audiobook', companionRequestId: 7, bookDockFileId: 101 }],
     ]);
     requests.findById.mockImplementation((id: number) => Promise.resolve({ request: halves.get(id) }));
+    const stagedFiles = new Map([
+      [100, { id: 100, fileName: 'dune.epub', format: 'epub' }],
+      [101, { id: 101, fileName: 'dune.m4b', format: 'm4b' }],
+    ]);
+    dockRepo.findById.mockImplementation((id: number) => Promise.resolve(stagedFiles.get(id)));
     downloads.findLatestForRequests.mockImplementation((ids: number[]) =>
       Promise.resolve(new Map(ids.map((id) => [id, { download: { id: id + 100, requestId: id, status: 'needs_review', bookDockFileId: null } }]))),
     );
