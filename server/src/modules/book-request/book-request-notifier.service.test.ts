@@ -127,3 +127,51 @@ describe('BookRequestNotifier.notifyBookAvailable content restrictions', () => {
     expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ actionUrl: '/book/55', scope: { kind: 'user', userId: 3 } }));
   });
 });
+
+describe('BookRequestNotifier failure isolation', () => {
+  it('does not fail a self-serve operation when the notification audience cannot be read', async () => {
+    const { notifier, repo, notifications } = makeNotifier();
+    repo.findInterestedUserIds.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(notifier.notifyResponsible({ id: 7, selfServe: true }, NotificationType.BookRequestFailed, payload)).resolves.toBeUndefined();
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('does not attempt to resolve access when the available-book audience cannot be read', async () => {
+    const { notifier, repo, notifications } = makeNotifier();
+    repo.findInterestedUserIds.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(notifier.notifyBookAvailable(7, 55, payload)).resolves.toBeUndefined();
+    expect(repo.findBookLibraryId).not.toHaveBeenCalled();
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it.each(['library', 'access', 'restrictions', 'exemptions'] as const)(
+    'falls back to request links when %s lookup fails',
+    async (lookup) => {
+      const { notifier, repo, libraries, contentFilters, notifications } = makeNotifier([3, 4], [3, 4], 5, [3]);
+      const lookups = {
+        library: repo.findBookLibraryId,
+        access: libraries.findUserIdsWithAccess,
+        restrictions: contentFilters.hasAnyContentFilters,
+        exemptions: contentFilters.findExemptUserIds,
+      };
+      lookups[lookup].mockRejectedValueOnce(new Error('lookup unavailable'));
+
+      await expect(notifier.notifyBookAvailable(7, 55, payload)).resolves.toBeUndefined();
+      expect(notifications.notify).toHaveBeenCalledTimes(2);
+      for (const userId of [3, 4]) {
+        expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ actionUrl: '/requests', scope: { kind: 'user', userId } }));
+      }
+    },
+  );
+
+  it('continues notifying subscribers when a notification dispatch fails', async () => {
+    const { notifier, notifications } = makeNotifier();
+    notifications.notify.mockRejectedValueOnce(new Error('notification unavailable'));
+
+    await expect(notifier.notifyBookAvailable(7, 55, payload)).resolves.toBeUndefined();
+    expect(notifications.notify).toHaveBeenCalledTimes(2);
+    expect(notifications.notify).toHaveBeenLastCalledWith(expect.objectContaining({ scope: { kind: 'user', userId: 4 } }));
+  });
+});

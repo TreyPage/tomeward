@@ -474,13 +474,12 @@ export class RequestFulfillmentService {
     ) {
       return false;
     }
-    if (
-      !(await this.requests.updateIf(download.requestId, WORKER_WRITABLE_BOOK_REQUEST_STATUSES, {
-        status: 'failed',
-        statusReason: reason,
-        ...(preserveStaged ? { bookDockFileId: null } : {}),
-      }))
-    ) {
+    const failed = await this.requests.updateIf(download.requestId, WORKER_WRITABLE_BOOK_REQUEST_STATUSES, {
+      status: 'failed',
+      statusReason: reason,
+      ...(preserveStaged ? { bookDockFileId: null } : {}),
+    });
+    if (!failed) {
       this.logger.log(
         `[book_request.download] [end] requestId=${download.requestId} downloadId=${download.id} - the attempt failed after the request was settled, so the request was left alone`,
       );
@@ -488,26 +487,23 @@ export class RequestFulfillmentService {
       return false;
     }
 
-    const joined = await this.requests.findById(download.requestId);
-    const title = joined?.request.title ?? `request #${download.requestId}`;
-
     this.logger.warn(
       `[book_request.download] [fail] requestId=${download.requestId} downloadId=${download.id} error="${sanitizeLogValue(reason)}" - download attempt failed`,
     );
 
     await this.notifier.notifyResponsible(
-      { id: download.requestId, selfServe: joined?.request.selfServe ?? false },
+      { id: failed.id, selfServe: failed.selfServe },
       NotificationType.BookRequestFailed,
       {
         title: 'Book request download failed',
-        message: `"${title}": ${reason}`,
+        message: `"${failed.title}": ${reason}`,
         actionUrl: '/requests',
         meta: { requestId: download.requestId, downloadId: download.id },
       },
     );
     this.gateway.emitChanged();
     // Last, so a retry policy listening here sees a request already marked failed and a
-    // notification already sent, whatever it decides to do next.
+    // notification already attempted, whatever it decides to do next.
     this.events.emit(BOOK_REQUEST_DOWNLOAD_FAILED, download.id);
     return true;
   }

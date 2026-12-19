@@ -60,7 +60,11 @@ function makeService(
     findById: vi.fn().mockResolvedValue(joined()),
     claimForGrab: vi.fn().mockResolvedValue('claimed'),
     update: vi.fn().mockResolvedValue(undefined),
-    updateIf: vi.fn().mockImplementation((id: number, _expected: unknown, patch: Record<string, unknown>) => Promise.resolve({ id, ...patch })),
+    updateIf: vi
+      .fn()
+      .mockImplementation((id: number, _expected: unknown, patch: Record<string, unknown>) =>
+        Promise.resolve({ ...joined({ selfServe: false }).request, id, ...patch }),
+      ),
     findSubscribers: vi.fn().mockResolvedValue(new Map()),
     findDismissedRequestIds: vi.fn().mockResolvedValue(new Set()),
     clearDismissals: vi.fn().mockResolvedValue(undefined),
@@ -1241,6 +1245,23 @@ describe('RequestFulfillmentService.failDownload', () => {
       NotificationType.BookRequestFailed,
       expect.objectContaining({ meta: { requestId: 7, downloadId: 11 } }),
     );
+  });
+
+  it('uses the persisted failure row to notify the right audience and trigger retry without another lookup', async () => {
+    const { service, requests, notifier, events, gateway } = makeService();
+    requests.updateIf.mockResolvedValue({ ...joined({ selfServe: true, status: 'failed' }).request });
+    requests.findById.mockRejectedValue(new Error('request lookup unavailable'));
+
+    await expect(service.failDownload({ id: 11, requestId: 7 } as BookRequestDownloadRow, 'stalled')).resolves.toBe(true);
+
+    expect(requests.findById).not.toHaveBeenCalled();
+    expect(notifier.notifyResponsible).toHaveBeenCalledWith(
+      { id: 7, selfServe: true },
+      NotificationType.BookRequestFailed,
+      expect.objectContaining({ message: '"Dune": stalled' }),
+    );
+    expect(gateway.emitChanged).toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('book-request.download.failed', 11);
   });
 
   it('drops a direct source URL when its attempt fails', async () => {
