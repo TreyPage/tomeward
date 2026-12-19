@@ -53,6 +53,7 @@ Main 60d68b6af6b45b61fb63576cc69339f0e8da7324: roadmap merged, no open PRs at in
 - [ ] 1.2 Extend release scoring, matching, language/edition selection and rejected-release history (scoring foundation exists).
 - [ ] 1.3 Extend retries/backoff and watchdog to verification/import failures; avoid redundant downloads. Bounded same-file retry merged (#148); watchdog recovery of ready managed imports and protection of active verification submitted.
 - [ ] 1.4 Reconcile requests, download clients, BookDock and verified library availability.
+- Verification recovery audit (2026-12-19): route thrown content-verifier exceptions through typed error handling and the persisted bounded retry budget; preserve staged files, hold on exhaustion in required mode, and retain advisory policy. Regression tests cover initial retry, exhaustion, disabled retry and advisory behavior; CI pending.
 - Watchdog regression audit (2026-12-18): isolated failing download recovery rows and sweep phases; preserve staged files when verification recovery throws and continue unrelated work. CI pending.
 
 ## Phase 2 — Content verification

@@ -323,6 +323,75 @@ describe('RequestVerificationService against the configured threshold', () => {
     expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
   });
 
+  it('persists a retry when the required verifier throws before returning a decision', async () => {
+    const { ingest, dock, dockRepo, settings, downloads, fulfillment, finalizeService } = makeService(70);
+    dock.requiresRequestContentVerification.mockReturnValue(true);
+    settings.get.mockResolvedValue({ verificationEnabled: true, verificationThreshold: 70, autoRetryEnabled: true, autoGrabEnabled: true } as never);
+    dockRepo.findById.mockResolvedValue({ id: 100, format: 'epub', fetchedMetadata: metadata(), autoFinalizeSuppressed: true } as never);
+    dock.verifyForRequest.mockRejectedValueOnce(new Error('database temporarily unavailable'));
+
+    await ingest();
+
+    expect(downloads.updateIf).toHaveBeenCalledWith(
+      11,
+      ['importing'],
+      expect.objectContaining({ errorMessage: expect.stringMatching(/^Verification retry 1:/) }),
+    );
+    expect(fulfillment.failDownload).not.toHaveBeenCalled();
+    expect(fulfillment.holdForReview).not.toHaveBeenCalled();
+    expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
+    expect(dock.discardFile).not.toHaveBeenCalled();
+  });
+
+  it('holds the same staged file when a thrown verification error exhausts the persisted retry limit', async () => {
+    const { service, dock, dockRepo, downloads, requests, finalizeService, settings, fulfillment } = makeService(70);
+    settings.get.mockResolvedValue({ verificationEnabled: true, verificationThreshold: 70, autoRetryEnabled: true, autoGrabEnabled: true } as never);
+    const attempt = {
+      id: 11,
+      requestId: 7,
+      status: 'importing',
+      bookDockFileId: 100,
+      errorMessage: 'Verification retry 3: Provider unavailable',
+    } as BookRequestDownloadRow;
+    downloads.findDueVerificationRetries.mockResolvedValue([attempt]);
+    downloads.findByBookDockFileId.mockResolvedValue(attempt);
+    requests.findById.mockResolvedValue({
+      request: { ...request(), id: 7, status: 'importing', bookDockFileId: 100, targetLibraryId: 2, targetFolderId: 3 },
+    } as never);
+    dockRepo.findById.mockResolvedValue({ id: 100, format: 'epub', fetchedMetadata: metadata(), autoFinalizeSuppressed: true } as never);
+    dock.requiresRequestContentVerification.mockReturnValue(true);
+    dock.verifyForRequest.mockRejectedValueOnce(new Error('provider still unavailable'));
+
+    await service.retryStagedVerification();
+
+    expect(downloads.updateIf).not.toHaveBeenCalled();
+    expect(fulfillment.holdForReview).toHaveBeenCalledWith(attempt, expect.objectContaining({ id: 7 }), expect.stringContaining('manual review'));
+    expect(fulfillment.failDownload).not.toHaveBeenCalled();
+    expect(dock.discardFile).not.toHaveBeenCalled();
+    expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
+  });
+
+  it('holds a thrown required verification error when automatic retry is disabled', async () => {
+    const { ingest, dock, fulfillment, finalizeService } = makeService(70, false);
+    dock.requiresRequestContentVerification.mockReturnValue(true);
+    dock.verifyForRequest.mockRejectedValueOnce(new Error('provider unavailable'));
+
+    await ingest();
+
+    expect(fulfillment.holdForReview).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.stringContaining('manual review'));
+    expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
+  });
+
+  it('preserves the advisory policy when optional content verification throws', async () => {
+    const { ingest, dock, fulfillment, finalizeService } = makeService(70);
+    dock.verifyForRequest.mockRejectedValueOnce(new Error('provider unavailable'));
+
+    await ingest();
+
+    expect(fulfillment.holdForReview).not.toHaveBeenCalled();
+    expect(finalizeService.finalizeManagedFile).toHaveBeenCalledWith(100, { libraryId: 2, folderId: 3 });
+  });
+
   it('resumes a persisted retry against the same staged file', async () => {
     const { service, dock, downloads, requests, finalizeService, settings } = makeService(70);
     settings.get.mockResolvedValue({ verificationEnabled: true, verificationThreshold: 70, autoRetryEnabled: true } as never);
