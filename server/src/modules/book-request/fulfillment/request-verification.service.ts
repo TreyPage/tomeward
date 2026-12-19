@@ -260,8 +260,13 @@ export class RequestVerificationService implements OnModuleInit {
     const context = `requestId=${joined.request.id} dockFileId=${fileId}`;
     this.logger.log(`[book_request.verify.content] [start] ${context}`);
     const decision = await this.dock.verifyForRequest(fileId, joined.request.title, joined.request.authors ?? []).catch((error: unknown) => {
-      this.logger.warn(`[book_request.verify.content] [fail] ${context} errorType=${error instanceof Error ? error.name : 'Unknown'}`);
-      throw error;
+      this.logger.warn(
+        `[book_request.verify.content] [fail] ${context} durationMs=${Date.now() - started} errorClass=${error instanceof Error ? error.name : 'Unknown'} error="${sanitizeLogValue(error instanceof Error ? error.message : String(error))}" - content verification could not complete`,
+      );
+      return {
+        status: 'error' as const,
+        holdReason: strictContentVerification ? 'AI content verification could not complete; manual review is required.' : null,
+      };
     });
     const aiHold = decision.holdReason ?? (strictContentVerification && decision.status !== 'match' ? 'Required content verification did not establish a match.' : null);
     this.logger.log(`[book_request.verify.content] [end] ${context} status=${decision.status} held=${Boolean(aiHold)} durationMs=${Date.now() - started}`);
