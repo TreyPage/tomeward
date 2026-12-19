@@ -406,23 +406,25 @@ export interface ReleaseSelectionContext {
   primaryPath?: string | null;
 }
 
-export function selectReleaseUnit(plan: ReleasePlan, context: ReleaseSelectionContext = {}): ReleaseSelection {
-  if (plan.units.length === 0) return { kind: 'none' };
+/** Readable comics satisfy the ebook request kind; audio remains a separate fulfillment. */
+export function matchesReleaseMediaKind(actual: string, requested?: ReleaseMediaKind | null): boolean {
+  return !requested || actual === requested || (requested === 'ebook' && actual === 'comic');
+}
 
-  // A choice already made wins over everything, including a media kind that disagrees with it: the
-  // person who made it was looking at the same list.
+export function selectReleaseUnit(plan: ReleasePlan, context: ReleaseSelectionContext = {}): ReleaseSelection {
+  const eligible = plan.units.filter((unit) => matchesReleaseMediaKind(unit.mediaKind, context.mediaKind));
+  if (eligible.length === 0) return { kind: 'none' };
+
   if (context.primaryPath) {
-    const chosen = plan.units.find((unit) => unit.primaryPath === context.primaryPath);
+    const chosen = eligible.find((unit) => unit.primaryPath === context.primaryPath);
     if (!chosen) return { kind: 'none' };
     return { kind: 'unit', unit: chosen, ignored: plan.units.filter((unit) => unit !== chosen) };
   }
 
-  if (plan.units.length === 1) return { kind: 'unit', unit: plan.units[0]!, ignored: [] };
-
-  const matching = context.mediaKind ? plan.units.filter((unit) => unit.mediaKind === context.mediaKind) : [];
-  if (matching.length === 1) {
-    return { kind: 'unit', unit: matching[0]!, ignored: plan.units.filter((unit) => unit !== matching[0]) };
+  if (eligible.length === 1) {
+    const unit = eligible[0]!;
+    return { kind: 'unit', unit, ignored: plan.units.filter((other) => other !== unit) };
   }
 
-  return { kind: 'ambiguous', units: plan.units };
+  return { kind: 'ambiguous', units: eligible };
 }

@@ -9,7 +9,12 @@ import {
 } from '@nestjs/common';
 import { access } from 'fs/promises';
 import { basename } from 'path';
-import { DEFAULT_BOOK_REQUEST_AUTOMATION_SETTINGS, NotificationType, UNSETTLED_BOOK_REQUEST_DOWNLOAD_STATUSES } from '@bookorbit/types';
+import {
+  DEFAULT_BOOK_REQUEST_AUTOMATION_SETTINGS,
+  getBookMediaKind,
+  NotificationType,
+  UNSETTLED_BOOK_REQUEST_DOWNLOAD_STATUSES,
+} from '@bookorbit/types';
 import type {
   BookDockMetadata,
   BookRequestStatus,
@@ -37,6 +42,7 @@ import { BookDockEventsService, BOOK_DOCK_FILE_INGESTED } from '../../book-dock/
 import { BookDockFinalizeService } from '../../book-dock/book-dock-finalize.service';
 import { BookDockRepository } from '../../book-dock/book-dock.repository';
 import { BookDockService } from '../../book-dock/book-dock.service';
+import { matchesReleaseMediaKind } from '../../scanner/lib/release-plan';
 import { BookRequestGateway } from '../book-request.gateway';
 import { BookRequestNotifier } from '../book-request-notifier.service';
 import { BookRequestRepository } from '../book-request.repository';
@@ -209,6 +215,15 @@ export class RequestVerificationService implements OnModuleInit {
     }
 
     const { verificationEnabled, verificationThreshold, autoRetryEnabled, autoGrabEnabled } = await this.settings.get();
+    if (!matchesReleaseMediaKind(getBookMediaKind(row.format), joined.request.mediaKind)) {
+      const reason = `The staged file does not match the requested media kind (${joined.request.mediaKind})`;
+      if (autoRetryEnabled && autoGrabEnabled && !joined.request.automaticRetryPaused && row.autoFinalizeSuppressed) {
+        await this.fulfillment.failDownload(download, reason, true);
+      } else {
+        await this.fulfillment.holdForReview(download, joined.request, reason);
+      }
+      return;
+    }
     // Off means the operator has chosen to trust the grab: the import goes straight into the
     // target library without waiting on a score, and nothing is held for a human to look at
     // unless the person who sent the release asked to look at it.
@@ -323,6 +338,12 @@ export class RequestVerificationService implements OnModuleInit {
     request: BookRequestRow,
     fileId: number,
   ): Promise<{ ok: true; bookId: number | null } | { ok: false; reason: string }> {
+    const staged = await this.dockRepo.findById(fileId);
+    if (!staged) return { ok: false, reason: 'the Book Dock entry for this download disappeared' };
+    if (!matchesReleaseMediaKind(getBookMediaKind(staged.format), request.mediaKind)) {
+      return { ok: false, reason: `the staged file does not match the requested media kind (${request.mediaKind})` };
+    }
+
     const join = await this.companions.resolveJoin(request);
 
     // A request with no folder still has a library; take its first folder rather than falling
@@ -336,6 +357,7 @@ export class RequestVerificationService implements OnModuleInit {
       ...(join ? { joinBook: join.joinBook } : {}),
     });
     if (!result.success) return { ok: false, reason: result.message ?? 'the Book Dock could not file this book' };
+    if (result.bookId == null) return { ok: false, reason: 'the Book Dock did not return a library book ID' };
     if (join) {
       this.logger.log(
         `[book_request.join_book] [end] requestId=${request.id} bookId=${join.joinBook.bookId} landedBookId=${result.bookId ?? 'none'} - filed as another format of an existing book`,
@@ -484,7 +506,7 @@ export class RequestVerificationService implements OnModuleInit {
         : null,
       files,
       totalSizeBytes: sized.length ? sized.reduce((total, file) => total + (file.fileSize ?? 0), 0) : null,
-      canFile,
+      canFile: canFile && matchesReleaseMediaKind(getBookMediaKind(row.format), request.mediaKind),
       heldOnRequest,
       releaseInfoUrl,
       edition: editionFacts(row.embeddedMetadata),

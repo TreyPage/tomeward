@@ -232,6 +232,42 @@ describe('RequestVerificationService against the configured threshold', () => {
     return { service, ingest, finalizeService, downloads, requests, notifier, fulfillment, dock, dockRepo, settings };
   }
 
+  it('holds a legacy staged file of the wrong media kind even with verification disabled', async () => {
+    const { ingest, dockRepo, requests, fulfillment, finalizeService, notifier } = makeService(70, false);
+    requests.findById.mockResolvedValue({ request: { ...request(), id: 7, targetLibraryId: 2, targetFolderId: 3, mediaKind: 'audiobook' } } as never);
+    dockRepo.findById.mockResolvedValue({ id: 100, format: 'epub', fetchedMetadata: metadata(), embeddedMetadata: null } as never);
+
+    await ingest();
+
+    expect(fulfillment.holdForReview).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.stringContaining('requested media kind'));
+    expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
+    expect(notifier.notifyBookAvailable).not.toHaveBeenCalled();
+  });
+
+  it('preserves an already staged wrong-format file while retrying its request', async () => {
+    const { ingest, dockRepo, requests, fulfillment, finalizeService, settings, dock } = makeService(70);
+    requests.findById.mockResolvedValue({ request: { ...request(), id: 7, mediaKind: 'ebook' } } as never);
+    dockRepo.findById.mockResolvedValue({ id: 100, format: 'm4b', autoFinalizeSuppressed: true } as never);
+    settings.get.mockResolvedValue({ verificationEnabled: true, autoRetryEnabled: true, autoGrabEnabled: true } as never);
+
+    await ingest();
+
+    expect(fulfillment.failDownload).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('requested media kind'), true);
+    expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
+    expect(dock.discardFile).not.toHaveBeenCalled();
+  });
+
+  it('does not announce availability without a library book ID', async () => {
+    const { ingest, finalizeService, requests, notifier, fulfillment } = makeService(70);
+    finalizeService.finalizeManagedFile.mockResolvedValue({ success: true } as never);
+
+    await ingest();
+
+    expect(requests.updateIf).not.toHaveBeenCalledWith(7, expect.anything(), expect.objectContaining({ status: 'available' }));
+    expect(notifier.notifyBookAvailable).not.toHaveBeenCalled();
+    expect(fulfillment.holdForReview).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.stringContaining('library book ID'));
+  });
+
   it('holds a metadata match when AI content verification reports a mismatch', async () => {
     const { ingest, finalizeService, fulfillment, dock } = makeService(70);
     dock.verifyForRequest.mockResolvedValueOnce({ status: 'mismatch', confidence: 0.99, holdReason: 'AI content verification: mismatch' });
@@ -782,6 +818,15 @@ describe('RequestVerificationService review surface', () => {
     await expect(service.getReview(7)).rejects.toThrow(/not waiting for review/);
   });
 
+  it('does not let a metadata override fulfill the wrong requested media kind', async () => {
+    const { service, finalizeService, notifier } = makeService({ requestRow: { mediaKind: 'audiobook' } });
+
+    expect((await service.getReview(7)).canFile).toBe(false);
+    await expect(service.fileHeldImport(7, { id: 9 } as never)).rejects.toThrow(/requested media kind/);
+    expect(finalizeService.finalizeManagedFile).not.toHaveBeenCalled();
+    expect(notifier.notifyBookAvailable).not.toHaveBeenCalled();
+  });
+
   it('files a held import on an approver overruling the score', async () => {
     const { service, finalizeService, requests, downloads, notifier } = makeService();
 
@@ -820,12 +865,17 @@ describe('RequestVerificationService review surface', () => {
    * of their own. The second has to start only once the first has finished.
    */
   it('files the two halves of a pair one after the other rather than side by side', async () => {
-    const { service, finalizeService, requests, downloads } = makeService();
+    const { service, finalizeService, requests, downloads, dockRepo } = makeService();
     const halves = new Map([
       [7, { ...heldRequest, id: 7, companionRequestId: 8, bookDockFileId: 100 }],
       [8, { ...heldRequest, id: 8, mediaKind: 'audiobook', companionRequestId: 7, bookDockFileId: 101 }],
     ]);
     requests.findById.mockImplementation((id: number) => Promise.resolve({ request: halves.get(id) }));
+    const stagedFiles = new Map([
+      [100, { id: 100, fileName: 'dune.epub', format: 'epub' }],
+      [101, { id: 101, fileName: 'dune.m4b', format: 'm4b' }],
+    ]);
+    dockRepo.findById.mockImplementation((id: number) => Promise.resolve(stagedFiles.get(id)));
     downloads.findLatestForRequests.mockImplementation((ids: number[]) =>
       Promise.resolve(new Map(ids.map((id) => [id, { download: { id: id + 100, requestId: id, status: 'needs_review', bookDockFileId: null } }]))),
     );
